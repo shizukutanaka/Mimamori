@@ -265,3 +265,96 @@ func TestObserveKeepsKnownNameWhenOnlyIPIsKnown(t *testing.T) {
 		t.Fatalf("Name = %q, want a newly resolved real name to replace the old one", seen.Name)
 	}
 }
+
+func TestLoadRejectsTopLevelNull(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	if err := os.WriteFile(path, []byte(" \n\tnull\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, existed, err := Load(path)
+	if !existed || !errors.Is(err, ErrInvalidJSON) {
+		t.Fatalf("Load() existed=%v, err=%v; want existed and ErrInvalidJSON", existed, err)
+	}
+}
+
+func TestLoadAcceptsNullDevices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	if err := os.WriteFile(path, []byte(`{"devices":null}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, existed, err := Load(path)
+	if err != nil || !existed || len(store.Devices) != 0 {
+		t.Fatalf("Load() = %#v, existed=%v, err=%v; want an empty valid history", store, existed, err)
+	}
+}
+
+func TestLoadNormalizesDeviceKeysForObserve(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	history := `{"version":1,"devices":{"AA:BB:CC:DD:EE:FF":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"192.168.1.2","name":"Camera"}}}`
+	if err := os.WriteFile(path, []byte(history), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, existed, err := Load(path)
+	if err != nil || !existed {
+		t.Fatalf("Load() existed=%v, err=%v", existed, err)
+	}
+	if len(loaded.Devices) != 1 {
+		t.Fatalf("Load() normalized history to %d devices, want 1", len(loaded.Devices))
+	}
+	if _, ok := loaded.Devices["aa:bb:cc:dd:ee:ff"]; !ok {
+		t.Fatalf("Load() devices = %#v, want normalized lowercase key", loaded.Devices)
+	}
+	if loaded.Observe("AA:BB:CC:DD:EE:FF", "192.168.1.3", "Camera", time.Date(2025, 1, 3, 3, 4, 5, 0, time.UTC)) {
+		t.Fatal("Observe() reported a normalized known device as new")
+	}
+	if len(loaded.Devices) != 1 {
+		t.Fatalf("Observe() left %d devices, want 1", len(loaded.Devices))
+	}
+}
+
+func TestLoadMergesDuplicateNormalizedDeviceKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	history := `{"version":1,"devices":{"AA:BB:CC:DD:EE:FF":{"first_seen":"2025-01-01T00:00:00Z","last_seen":"2025-01-02T00:00:00Z","last_ip":"192.168.1.2","name":"Old"},"aa:bb:cc:dd:ee:ff":{"first_seen":"2025-01-01T01:00:00Z","last_seen":"2025-01-03T00:00:00Z","last_ip":"192.168.1.3","name":"New"}}}`
+	if err := os.WriteFile(path, []byte(history), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Devices) != 1 {
+		t.Fatalf("Load() left %d devices, want 1 merged device", len(loaded.Devices))
+	}
+	got, ok := loaded.Devices["aa:bb:cc:dd:ee:ff"]
+	if !ok {
+		t.Fatalf("merged device missing normalized key: %#v", loaded.Devices)
+	}
+	wantFirst := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	wantLast := time.Date(2025, 1, 3, 0, 0, 0, 0, time.UTC)
+	if !got.FirstSeen.Equal(wantFirst) || !got.LastSeen.Equal(wantLast) || got.LastIP != "192.168.1.3" || got.Name != "New" {
+		t.Fatalf("merged device = %#v, want earliest FirstSeen %v and latest entry LastSeen %v", got, wantFirst, wantLast)
+	}
+}
+
+func TestLoadRejectsEmptyNormalizedDeviceKey(t *testing.T) {
+	tests := []struct {
+		name string
+		key  string
+	}{
+		{name: "empty", key: ""},
+		{name: "whitespace only", key: "   "},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "devices.json")
+			history := `{"version":1,"devices":{"` + test.key + `":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"192.168.1.2"}}}`
+			if err := os.WriteFile(path, []byte(history), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, existed, err := Load(path)
+			if !existed || !errors.Is(err, ErrInvalidJSON) {
+				t.Fatalf("Load() existed=%v, err=%v; want existed and ErrInvalidJSON", existed, err)
+			}
+		})
+	}
+}

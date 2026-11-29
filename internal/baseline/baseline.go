@@ -1,11 +1,13 @@
 package baseline
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -39,12 +41,42 @@ func Load(path string) (Store, bool, error) {
 	if err != nil {
 		return Store{}, false, err
 	}
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return Store{}, true, fmt.Errorf("%w: top-level null", ErrInvalidJSON)
+	}
 	var store Store
 	if err := json.Unmarshal(data, &store); err != nil {
 		return Store{}, true, fmt.Errorf("%w: %v", ErrInvalidJSON, err)
 	}
 	if store.Devices == nil {
 		store.Devices = make(map[string]Seen)
+	} else {
+		normalized := make(map[string]Seen, len(store.Devices))
+		keys := make([]string, 0, len(store.Devices))
+		for key := range store.Devices {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, originalKey := range keys {
+			key := strings.ToLower(strings.TrimSpace(originalKey))
+			if key == "" {
+				return Store{}, true, fmt.Errorf("%w: empty device key", ErrInvalidJSON)
+			}
+			entry := store.Devices[originalKey]
+			existing, exists := normalized[key]
+			if !exists || entry.LastSeen.After(existing.LastSeen) {
+				if exists && existing.FirstSeen.Before(entry.FirstSeen) {
+					entry.FirstSeen = existing.FirstSeen
+				}
+				normalized[key] = entry
+				continue
+			}
+			if entry.FirstSeen.Before(existing.FirstSeen) {
+				existing.FirstSeen = entry.FirstSeen
+				normalized[key] = existing
+			}
+		}
+		store.Devices = normalized
 	}
 	if store.Version == 0 {
 		store.Version = 1
