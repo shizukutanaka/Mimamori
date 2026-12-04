@@ -358,3 +358,47 @@ func TestLoadRejectsEmptyNormalizedDeviceKey(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadRejectsUnsupportedVersion(t *testing.T) {
+	for _, version := range []int{2, 999, -1} {
+		t.Run(strconv.Itoa(version), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "devices.json")
+			history := `{"version":` + strconv.Itoa(version) + `,"devices":{}}`
+			if err := os.WriteFile(path, []byte(history), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, existed, err := Load(path)
+			if !existed || !errors.Is(err, ErrInvalidJSON) {
+				t.Fatalf("Load() existed=%v, err=%v; want existed and ErrInvalidJSON", existed, err)
+			}
+		})
+	}
+}
+
+func TestLoadAcceptsSupportedAndLegacyVersions(t *testing.T) {
+	tests := []struct {
+		name        string
+		versionJSON string
+		wantVersion int
+	}{
+		{name: "legacy zero", versionJSON: `,"version":0`, wantVersion: 1},
+		{name: "current", versionJSON: `,"version":1`, wantVersion: 1},
+		{name: "legacy missing", versionJSON: ``, wantVersion: 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "devices.json")
+			history := `{"devices":{}` + test.versionJSON + `}`
+			if err := os.WriteFile(path, []byte(history), 0600); err != nil {
+				t.Fatal(err)
+			}
+			store, existed, err := Load(path)
+			if err != nil || !existed {
+				t.Fatalf("Load() existed=%v, err=%v; want accepted history", existed, err)
+			}
+			if store.Version != test.wantVersion {
+				t.Fatalf("Load() version = %d, want %d", store.Version, test.wantVersion)
+			}
+		})
+	}
+}

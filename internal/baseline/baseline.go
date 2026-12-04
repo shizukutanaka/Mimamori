@@ -48,6 +48,9 @@ func Load(path string) (Store, bool, error) {
 	if err := json.Unmarshal(data, &store); err != nil {
 		return Store{}, true, fmt.Errorf("%w: %v", ErrInvalidJSON, err)
 	}
+	if store.Version != 0 && store.Version != 1 {
+		return Store{}, true, fmt.Errorf("%w: unsupported version %d", ErrInvalidJSON, store.Version)
+	}
 	if store.Devices == nil {
 		store.Devices = make(map[string]Seen)
 	} else {
