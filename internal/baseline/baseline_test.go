@@ -396,6 +396,41 @@ func TestLoadRejectsDeviceEntriesWithZeroSeenTimes(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsDeviceEntryWithLastSeenBeforeFirstSeen(t *testing.T) {
+	tests := []struct {
+		name      string
+		firstSeen string
+		lastSeen  string
+		wantValid bool
+	}{
+		{name: "last seen before first seen", firstSeen: "2025-01-03T00:00:00Z", lastSeen: "2025-01-02T00:00:00Z"},
+		{name: "first seen equals last seen", firstSeen: "2025-01-02T00:00:00Z", lastSeen: "2025-01-02T00:00:00Z", wantValid: true},
+		{name: "last seen after first seen", firstSeen: "2025-01-02T00:00:00Z", lastSeen: "2025-01-03T00:00:00Z", wantValid: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "devices.json")
+			history := `{"version":1,"devices":{"aa:bb:cc:dd:ee:ff":{"first_seen":"` + test.firstSeen + `","last_seen":"` + test.lastSeen + `","last_ip":"192.168.1.2"}}}`
+			if err := os.WriteFile(path, []byte(history), 0600); err != nil {
+				t.Fatal(err)
+			}
+			store, existed, err := Load(path)
+			if test.wantValid {
+				if err != nil || !existed {
+					t.Fatalf("Load() existed=%v, err=%v; want accepted device entry", existed, err)
+				}
+				if _, ok := store.Devices["aa:bb:cc:dd:ee:ff"]; !ok {
+					t.Fatalf("Load() devices = %#v, want device entry", store.Devices)
+				}
+				return
+			}
+			if !existed || !errors.Is(err, ErrInvalidJSON) {
+				t.Fatalf("Load() existed=%v, err=%v; want existed and ErrInvalidJSON", existed, err)
+			}
+		})
+	}
+}
+
 func TestLoadRejectsUnsupportedVersion(t *testing.T) {
 	for _, version := range []int{2, 999, -1} {
 		t.Run(strconv.Itoa(version), func(t *testing.T) {

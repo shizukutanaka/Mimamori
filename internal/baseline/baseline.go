@@ -69,6 +69,9 @@ func Load(path string) (Store, bool, error) {
 			if entry.FirstSeen.IsZero() || entry.LastSeen.IsZero() {
 				return Store{}, true, fmt.Errorf("%w: device %q has zero first_seen or last_seen", ErrInvalidJSON, key)
 			}
+			if entry.LastSeen.Before(entry.FirstSeen) {
+				return Store{}, true, fmt.Errorf("%w: device %q has last_seen before first_seen", ErrInvalidJSON, key)
+			}
 			existing, exists := normalized[key]
 			if !exists || entry.LastSeen.After(existing.LastSeen) {
 				if exists && existing.FirstSeen.Before(entry.FirstSeen) {
