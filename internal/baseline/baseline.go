@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 var ErrInvalidJSON = errors.New("invalid device history JSON")
@@ -32,6 +33,33 @@ type Store struct {
 
 func emptyStore() Store {
 	return Store{Version: 1, Devices: make(map[string]Seen)}
+}
+
+// sanitizeStoredName brings a name read from disk up to the contract the
+// write path already enforces: deviceName in main passes every resolved
+// name through sanitizeName before Observe stores it, so a stored name
+// never contains control characters, bidi controls, or zero-width
+// characters, never has runs of whitespace, and is at most 64 runes. A
+// name on disk that breaks the contract came from a hand edit, corruption,
+// or another tool, and a legitimate resolved host name never contains
+// those characters. Like last_ip, name is display-only history, so the
+// value is repaired instead of rejecting the whole file: control
+// characters are dropped, whitespace is collapsed, and the result is
+// capped at 64 runes, exactly as the write path would have stored it.
+func sanitizeStoredName(name string) string {
+	filtered := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) ||
+			r >= 0x200B && r <= 0x200D || r == 0xFEFF {
+			return -1
+		}
+		return r
+	}, name)
+	joined := strings.Join(strings.Fields(filtered), " ")
+	runes := []rune(joined)
+	if len(runes) > 64 {
+		return string(runes[:64])
+	}
+	return joined
 }
 
 func Load(path string) (Store, bool, error) {
@@ -84,6 +112,7 @@ func Load(path string) (Store, bool, error) {
 					entry.LastIP = ""
 				}
 			}
+			entry.Name = sanitizeStoredName(entry.Name)
 			existing, exists := normalized[key]
 			if !exists || entry.LastSeen.After(existing.LastSeen) {
 				if exists && existing.FirstSeen.Before(entry.FirstSeen) {
