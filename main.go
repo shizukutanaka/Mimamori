@@ -908,6 +908,14 @@ func makeFindings(
 		if err != nil || !internalIP.Is4() || !internalIP.IsPrivate() {
 			continue
 		}
+		// The ports come from the router's UPnP reply, and a port outside
+		// 1-65535 cannot forward anything. Like an internal client that
+		// does not parse above, such an entry describes no real exposure,
+		// so it is skipped instead of being reported as one.
+		if mapping.ExternalPort < 1 || mapping.ExternalPort > 65535 ||
+			mapping.InternalPort < 1 || mapping.InternalPort > 65535 {
+			continue
+		}
 		key := portForwardKey{client: internalIP, port: mapping.ExternalPort}
 		device := deviceNames[internalIP]
 		if device == "" {
