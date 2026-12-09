@@ -578,6 +578,87 @@ func TestLoadClearsMalformedLastIPWithoutTouchingOtherDevices(t *testing.T) {
 	}
 }
 
+func TestLoadSanitizesStoredName(t *testing.T) {
+	tests := []struct {
+		name string // test case name
+		json string // JSON-encoded value for name, including quotes
+		want string
+	}{
+		{name: "plain", json: `"Camera"`, want: "Camera"},
+		{name: "japanese", json: `"リビングのカメラ"`, want: "リビングのカメラ"},
+		{name: "symbols", json: `"Bob's Camera (2F) #3"`, want: "Bob's Camera (2F) #3"},
+		{name: "missing", json: `""`, want: ""},
+		{name: "escape sequence", json: `"Camera\u001b[31mRED"`, want: "Camera[31mRED"},
+		{name: "newline forged row", json: `"Camera\n  10.0.0.9  aa:bb:cc:dd:ee:99  Forged"`, want: "Camera 10.0.0.9 aa:bb:cc:dd:ee:99 Forged"},
+		{name: "carriage return", json: `"Camera\rHIDDEN"`, want: "CameraHIDDEN"},
+		{name: "tab", json: `"Living\tRoom"`, want: "LivingRoom"},
+		{name: "bidi override", json: `"Camera\u202eREV"`, want: "CameraREV"},
+		{name: "zero width", json: `"Cam\u200bera"`, want: "Camera"},
+		{name: "byte order mark", json: `"\ufeffCamera"`, want: "Camera"},
+		{name: "only controls", json: `"\u001b\u202e\n"`, want: ""},
+		{name: "whitespace collapsed", json: `"  Living   Room  "`, want: "Living Room"},
+		{name: "very long", json: `"` + strings.Repeat("A", 100000) + `"`, want: strings.Repeat("A", 64)},
+		{name: "long japanese capped by runes", json: `"` + strings.Repeat("あ", 100) + `"`, want: strings.Repeat("あ", 64)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "devices.json")
+			history := `{"version":1,"devices":{"aa:bb:cc:dd:ee:ff":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"192.168.1.2","name":` + test.json + `}}}`
+			if err := os.WriteFile(path, []byte(history), 0600); err != nil {
+				t.Fatal(err)
+			}
+			store, existed, err := Load(path)
+			if err != nil || !existed {
+				t.Fatalf("Load() existed=%v, err=%v; want the file accepted despite the name value", existed, err)
+			}
+			seen, ok := store.Devices["aa:bb:cc:dd:ee:ff"]
+			if !ok {
+				t.Fatalf("Load() devices = %#v, want device entry kept", store.Devices)
+			}
+			if seen.Name != test.want {
+				t.Fatalf("Load() Name = %q, want %q", seen.Name, test.want)
+			}
+			if seen.LastIP != "192.168.1.2" || seen.FirstSeen.IsZero() || seen.LastSeen.IsZero() {
+				t.Fatalf("Load() device = %#v, want the rest of the entry untouched", seen)
+			}
+		})
+	}
+}
+
+func TestLoadSanitizesStoredNameWithoutTouchingOtherDevices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	history := `{"version":1,"devices":{"aa:bb:cc:dd:ee:ff":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"192.168.1.2","name":"Camera\u001b[31m\nForged"},"11:22:33:44:55:66":{"first_seen":"2025-02-03T04:05:06Z","last_seen":"2025-02-03T05:06:07Z","last_ip":"192.168.1.3","name":"Laptop"}}}`
+	if err := os.WriteFile(path, []byte(history), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, existed, err := Load(path)
+	if err != nil || !existed {
+		t.Fatalf("Load() existed=%v, err=%v; want the file accepted", existed, err)
+	}
+	if len(store.Devices) != 2 {
+		t.Fatalf("Load() devices = %#v, want both entries kept", store.Devices)
+	}
+	if got := store.Devices["aa:bb:cc:dd:ee:ff"].Name; got != "Camera[31mForged" {
+		t.Fatalf("Load() hostile Name = %q, want sanitized %q", got, "Camera[31mForged")
+	}
+	if got := store.Devices["11:22:33:44:55:66"].Name; got != "Laptop" {
+		t.Fatalf("Load() valid Name = %q, want preserved", got)
+	}
+	// The sanitized value is what the next save writes back; the raw
+	// escape must not come back.
+	out := filepath.Join(t.TempDir(), "saved.json")
+	if err := Save(out, store); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "\\u001b") || strings.Contains(string(data), "\u001b") {
+		t.Fatalf("Save() wrote back the escape character: %s", data)
+	}
+}
+
 func TestLoadRejectsUnsupportedVersion(t *testing.T) {
 	for _, version := range []int{2, 999, -1} {
 		t.Run(strconv.Itoa(version), func(t *testing.T) {
