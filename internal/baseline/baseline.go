@@ -108,7 +108,14 @@ func (s *Store) Observe(mac, ip, name string, now time.Time) (isNew bool) {
 		}
 		return true
 	}
-	seen.LastSeen = now
+	// LastSeen never moves backwards: a clock that was skewed forward when
+	// the device was first observed leaves a future FirstSeen/LastSeen in
+	// the history, and stamping the corrected (earlier) time here would
+	// produce last_seen before first_seen, which Load rejects wholesale.
+	// The current IP and name still reflect this observation.
+	if now.After(seen.LastSeen) {
+		seen.LastSeen = now
+	}
 	seen.LastIP = ip
 	if name != "" && name != ip {
 		seen.Name = name

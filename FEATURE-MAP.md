@@ -294,7 +294,7 @@ OS ごとの具体パスは `os.UserConfigDir` に従います。Windows は `%A
 | `version` | 履歴形式版。読込時は 0 と 1 を受け入れ、0 は 1 に正規化。それ以外は unsupported として `ErrInvalidJSON` | `Store.Version`; `baseline.Load` |
 | `devices` | MAC を期待する文字列をキーとする機器マップ。読込時に trim + lowercase へ正規化するが、MAC 書式そのものは検証しない。重複 key はより新しい `last_seen` を残し最古の `first_seen` を維持 | `Store.Devices`; `baseline.Load` |
 | `devices.<mac>.first_seen` | 初回観測時刻 | `Seen.FirstSeen` |
-| `devices.<mac>.last_seen` | 最終観測時刻 | `Seen.LastSeen` |
+| `devices.<mac>.last_seen` | 最終観測時刻。`Observe` は後戻りさせない（時計ずれで未来値が残っても `first_seen` 未満にせず、未来値自体は不正として拒否しない） | `Seen.LastSeen` |
 | `devices.<mac>.last_ip` | 最後に観測した IP | `Seen.LastIP` |
 | `devices.<mac>.name` | 分かっている機器名。空の場合は省略可能 | `Seen.Name` |
 | `last_check` | 最後に診断した時刻 | `Store.LastCheck`; `Store.LastRun` |
