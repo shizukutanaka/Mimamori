@@ -702,3 +702,61 @@ func TestLoadAcceptsSupportedAndLegacyVersions(t *testing.T) {
 		})
 	}
 }
+
+func deviceKey(i int) string {
+	return "aa:bb:cc:" + strings.ToLower(strconv.FormatInt(int64(i>>16), 16)) + ":" +
+		strconv.FormatInt(int64((i>>8)&0xff), 16) + ":" + strconv.FormatInt(int64(i&0xff), 16)
+}
+
+func TestLoadCapsDeviceCountKeepingMostRecent(t *testing.T) {
+	base := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	store := emptyStore()
+	total := MaxDevices + 100
+	for i := 0; i < total; i++ {
+		// Device i was last seen i minutes after the base time, so the
+		// oldest 100 devices are exactly the excess over the cap.
+		at := base.Add(time.Duration(i) * time.Minute)
+		store.Devices[deviceKey(i)] = Seen{FirstSeen: at, LastSeen: at, LastIP: "192.168.1.1"}
+	}
+	path := filepath.Join(t.TempDir(), "devices.json")
+	if err := Save(path, store); err != nil {
+		t.Fatal(err)
+	}
+	loaded, existed, err := Load(path)
+	if err != nil || !existed {
+		t.Fatalf("Load() existed=%v, err=%v; want the over-cap file accepted, not rejected", existed, err)
+	}
+	if len(loaded.Devices) != MaxDevices {
+		t.Fatalf("Load() kept %d devices, want the cap of %d", len(loaded.Devices), MaxDevices)
+	}
+	for i := 0; i < 100; i++ {
+		if _, ok := loaded.Devices[deviceKey(i)]; ok {
+			t.Fatalf("Load() kept oldest device %d, want the oldest excess dropped", i)
+		}
+	}
+	for i := 100; i < total; i++ {
+		if _, ok := loaded.Devices[deviceKey(i)]; !ok {
+			t.Fatalf("Load() dropped recent device %d, want the most recent %d kept", i, MaxDevices)
+		}
+	}
+}
+
+func TestLoadKeepsDevicesAtExactlyTheCap(t *testing.T) {
+	base := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	store := emptyStore()
+	for i := 0; i < MaxDevices; i++ {
+		at := base.Add(time.Duration(i) * time.Minute)
+		store.Devices[deviceKey(i)] = Seen{FirstSeen: at, LastSeen: at, LastIP: "192.168.1.1"}
+	}
+	path := filepath.Join(t.TempDir(), "devices.json")
+	if err := Save(path, store); err != nil {
+		t.Fatal(err)
+	}
+	loaded, existed, err := Load(path)
+	if err != nil || !existed {
+		t.Fatalf("Load() existed=%v, err=%v; want the file accepted", existed, err)
+	}
+	if len(loaded.Devices) != MaxDevices {
+		t.Fatalf("Load() kept %d devices, want all %d at exactly the cap", len(loaded.Devices), MaxDevices)
+	}
+}

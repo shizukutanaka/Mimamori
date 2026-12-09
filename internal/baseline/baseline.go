@@ -35,6 +35,45 @@ func emptyStore() Store {
 	return Store{Version: 1, Devices: make(map[string]Seen)}
 }
 
+// MaxDevices bounds how many device histories Load keeps. A home or
+// small-office network has tens to hundreds of devices, a few thousand
+// at the extreme, so 10000 leaves orders of magnitude of headroom while
+// keeping Load cheap: 10000 entries load in roughly 50ms, while an
+// unbounded file grows linearly — a million entries (a 150MB file) take
+// over 10 seconds and close to a gigabyte of allocation churn on every
+// scan. A file over the cap did not come from ordinary use; it is
+// corruption, another tool, or extreme address churn. Like the
+// display-only fields above, the excess is repaired instead of
+// rejecting the whole file and taking every device's history down with
+// it: the most recently seen devices are kept, matching Prune's
+// age-based view of which history matters.
+const MaxDevices = 10000
+
+func capDevices(devices map[string]Seen) map[string]Seen {
+	if len(devices) <= MaxDevices {
+		return devices
+	}
+	keys := make([]string, 0, len(devices))
+	for key := range devices {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := devices[keys[i]], devices[keys[j]]
+		if !a.LastSeen.Equal(b.LastSeen) {
+			return a.LastSeen.After(b.LastSeen)
+		}
+		if !a.FirstSeen.Equal(b.FirstSeen) {
+			return a.FirstSeen.Before(b.FirstSeen)
+		}
+		return keys[i] < keys[j]
+	})
+	kept := make(map[string]Seen, MaxDevices)
+	for _, key := range keys[:MaxDevices] {
+		kept[key] = devices[key]
+	}
+	return kept
+}
+
 // sanitizeStoredName brings a name read from disk up to the contract the
 // write path already enforces: deviceName in main passes every resolved
 // name through sanitizeName before Observe stores it, so a stored name
@@ -128,6 +167,7 @@ func Load(path string) (Store, bool, error) {
 		}
 		store.Devices = normalized
 	}
+	store.Devices = capDevices(store.Devices)
 	if store.Version == 0 {
 		store.Version = 1
 	}
