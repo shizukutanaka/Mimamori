@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -71,6 +72,17 @@ func Load(path string) (Store, bool, error) {
 			}
 			if entry.LastSeen.Before(entry.FirstSeen) {
 				return Store{}, true, fmt.Errorf("%w: device %q has last_seen before first_seen", ErrInvalidJSON, key)
+			}
+			// last_ip is written from netip.Addr.String(), so anything that
+			// does not parse as an IP address (a hand edit, corruption, or a
+			// value planted by another tool) is treated as missing instead
+			// of being carried forever. Unlike the timestamps above it is
+			// display-only history, so a bad value must not reject the whole
+			// file and take every other device's history down with it.
+			if entry.LastIP != "" {
+				if _, err := netip.ParseAddr(entry.LastIP); err != nil {
+					entry.LastIP = ""
+				}
 			}
 			existing, exists := normalized[key]
 			if !exists || entry.LastSeen.After(existing.LastSeen) {
