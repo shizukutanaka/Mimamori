@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -500,6 +501,80 @@ func TestLoadAcceptsFutureSeenTimes(t *testing.T) {
 	}
 	if _, ok := store.Devices["aa:bb:cc:dd:ee:ff"]; !ok {
 		t.Fatalf("Load() devices = %#v, want device entry kept", store.Devices)
+	}
+}
+
+func TestLoadClearsMalformedLastIP(t *testing.T) {
+	tests := []struct {
+		name   string
+		lastIP string // JSON-encoded value for last_ip, including quotes
+		want   string
+	}{
+		{name: "ipv4", lastIP: `"192.168.1.2"`, want: "192.168.1.2"},
+		{name: "ipv6", lastIP: `"2001:db8::1"`, want: "2001:db8::1"},
+		{name: "ipv6 with zone", lastIP: `"fe80::1%eth0"`, want: "fe80::1%eth0"},
+		{name: "missing", lastIP: `""`, want: ""},
+		{name: "not an ip", lastIP: `"not-an-ip"`, want: ""},
+		{name: "octet out of range", lastIP: `"192.168.1.256"`, want: ""},
+		{name: "trailing space", lastIP: `"192.168.1.2 "`, want: ""},
+		{name: "control characters", lastIP: `"192.168.1.2\u001b[31m\nFAKE-ROW\u202e"`, want: ""},
+		{name: "very long", lastIP: `"` + strings.Repeat("9", 100000) + `"`, want: ""},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "devices.json")
+			history := `{"version":1,"devices":{"aa:bb:cc:dd:ee:ff":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":` + test.lastIP + `,"name":"Camera"}}}`
+			if err := os.WriteFile(path, []byte(history), 0600); err != nil {
+				t.Fatal(err)
+			}
+			store, existed, err := Load(path)
+			if err != nil || !existed {
+				t.Fatalf("Load() existed=%v, err=%v; want the file accepted despite the last_ip value", existed, err)
+			}
+			seen, ok := store.Devices["aa:bb:cc:dd:ee:ff"]
+			if !ok {
+				t.Fatalf("Load() devices = %#v, want device entry kept", store.Devices)
+			}
+			if seen.LastIP != test.want {
+				t.Fatalf("Load() LastIP = %q, want %q", seen.LastIP, test.want)
+			}
+			if seen.Name != "Camera" || seen.FirstSeen.IsZero() || seen.LastSeen.IsZero() {
+				t.Fatalf("Load() device = %#v, want the rest of the entry untouched", seen)
+			}
+		})
+	}
+}
+
+func TestLoadClearsMalformedLastIPWithoutTouchingOtherDevices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	history := `{"version":1,"devices":{"aa:bb:cc:dd:ee:ff":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"not-an-ip"},"11:22:33:44:55:66":{"first_seen":"2025-02-03T04:05:06Z","last_seen":"2025-02-03T05:06:07Z","last_ip":"192.168.1.3"}}}`
+	if err := os.WriteFile(path, []byte(history), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, existed, err := Load(path)
+	if err != nil || !existed {
+		t.Fatalf("Load() existed=%v, err=%v; want the file accepted", existed, err)
+	}
+	if len(store.Devices) != 2 {
+		t.Fatalf("Load() devices = %#v, want both entries kept", store.Devices)
+	}
+	if got := store.Devices["aa:bb:cc:dd:ee:ff"].LastIP; got != "" {
+		t.Fatalf("Load() malformed LastIP = %q, want cleared", got)
+	}
+	if got := store.Devices["11:22:33:44:55:66"].LastIP; got != "192.168.1.3" {
+		t.Fatalf("Load() valid LastIP = %q, want preserved", got)
+	}
+	// The cleared value must not come back on the next save.
+	out := filepath.Join(t.TempDir(), "saved.json")
+	if err := Save(out, store); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "not-an-ip") {
+		t.Fatalf("Save() wrote back the malformed last_ip: %s", data)
 	}
 }
 
