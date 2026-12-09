@@ -26,6 +26,61 @@ func TestObserve(t *testing.T) {
 	}
 }
 
+func TestObserveDoesNotMoveLastSeenBackwards(t *testing.T) {
+	store := emptyStore()
+	skewed := time.Date(2027, 1, 8, 12, 0, 0, 0, time.UTC)
+	corrected := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	if !store.Observe("aa:bb:cc:dd:ee:ff", "192.168.1.2", "Camera", skewed) {
+		t.Fatal("first observation should be new")
+	}
+	if store.Observe("aa:bb:cc:dd:ee:ff", "192.168.1.3", "Camera", corrected) {
+		t.Fatal("second observation should not be new")
+	}
+	seen := store.Devices["aa:bb:cc:dd:ee:ff"]
+	if !seen.LastSeen.Equal(skewed) || !seen.FirstSeen.Equal(skewed) {
+		t.Fatalf("stored device = %#v, want first/last seen kept at the skewed time", seen)
+	}
+	if seen.LastIP != "192.168.1.3" {
+		t.Fatalf("stored device = %#v, want last IP from the latest observation", seen)
+	}
+}
+
+func TestFutureSeenTimesSurviveSaveLoadRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	skewed := time.Date(2027, 1, 8, 12, 0, 0, 0, time.UTC)
+	corrected := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+
+	// A run with the clock skewed forward persists a future entry.
+	store := emptyStore()
+	store.Observe("aa:bb:cc:dd:ee:ff", "192.168.1.2", "Camera", skewed)
+	if err := Save(path, store); err != nil {
+		t.Fatal(err)
+	}
+
+	// After the clock is corrected the entry loads, the device is observed
+	// again, and the rewritten history must still load: the future entry is
+	// kept, not rejected as last_seen before first_seen.
+	loaded, existed, err := Load(path)
+	if err != nil || !existed {
+		t.Fatalf("Load() existed=%v, err=%v; want accepted future entry", existed, err)
+	}
+	loaded.Observe("aa:bb:cc:dd:ee:ff", "192.168.1.3", "Camera", corrected)
+	if err := Save(path, loaded); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, existed, err := Load(path)
+	if err != nil || !existed {
+		t.Fatalf("Load() after re-observation existed=%v, err=%v; want accepted", existed, err)
+	}
+	seen, ok := reloaded.Devices["aa:bb:cc:dd:ee:ff"]
+	if !ok {
+		t.Fatalf("Load() devices = %#v, want device entry kept", reloaded.Devices)
+	}
+	if !seen.FirstSeen.Equal(skewed) || !seen.LastSeen.Equal(skewed) || seen.LastIP != "192.168.1.3" {
+		t.Fatalf("stored device = %#v, want skewed seen times kept and latest IP", seen)
+	}
+}
+
 func TestSaveLoadRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "devices.json")
 	store := emptyStore()
@@ -428,6 +483,23 @@ func TestLoadRejectsDeviceEntryWithLastSeenBeforeFirstSeen(t *testing.T) {
 				t.Fatalf("Load() existed=%v, err=%v; want existed and ErrInvalidJSON", existed, err)
 			}
 		})
+	}
+}
+
+func TestLoadAcceptsFutureSeenTimes(t *testing.T) {
+	// A future seen time is a clock-skew artifact, not an impossible state:
+	// unlike a reversed pair it must not reject the whole history.
+	path := filepath.Join(t.TempDir(), "devices.json")
+	history := `{"version":1,"devices":{"aa:bb:cc:dd:ee:ff":{"first_seen":"2999-01-02T00:00:00Z","last_seen":"2999-01-03T00:00:00Z","last_ip":"192.168.1.2"}}}`
+	if err := os.WriteFile(path, []byte(history), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, existed, err := Load(path)
+	if err != nil || !existed {
+		t.Fatalf("Load() existed=%v, err=%v; want accepted future entry", existed, err)
+	}
+	if _, ok := store.Devices["aa:bb:cc:dd:ee:ff"]; !ok {
+		t.Fatalf("Load() devices = %#v, want device entry kept", store.Devices)
 	}
 }
 
