@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -34,6 +35,12 @@ type Store struct {
 func emptyStore() Store {
 	return Store{Version: 1, Devices: make(map[string]Seen)}
 }
+
+// MaxLoadBytes bounds the size of a history file Load will read. At
+// MaxDevices entries with bounded display fields, a legitimate history is
+// far smaller than 16MiB; anything larger would otherwise be parsed and
+// normalized in full before MaxDevices could bound the result.
+const MaxLoadBytes = 16 * 1024 * 1024
 
 // MaxDevices bounds how many device histories Load keeps. A home or
 // small-office network has tens to hundreds of devices, a few thousand
@@ -102,12 +109,20 @@ func sanitizeStoredName(name string) string {
 }
 
 func Load(path string) (Store, bool, error) {
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return emptyStore(), false, nil
 	}
 	if err != nil {
 		return Store{}, false, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, MaxLoadBytes+1))
+	if err != nil {
+		return Store{}, false, err
+	}
+	if len(data) > MaxLoadBytes {
+		return Store{}, true, fmt.Errorf("%w: file size exceeds %d byte limit", ErrInvalidJSON, MaxLoadBytes)
 	}
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		return Store{}, true, fmt.Errorf("%w: top-level null", ErrInvalidJSON)

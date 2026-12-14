@@ -322,6 +322,56 @@ func TestObserveKeepsKnownNameWhenOnlyIPIsKnown(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsValidJSONOverSizeLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	data := make([]byte, MaxLoadBytes+1)
+	for i := range data {
+		data[i] = ' '
+	}
+	copy(data, `{"version":1,"devices":{}}`)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, existed, err := Load(path)
+	if !existed || !errors.Is(err, ErrInvalidJSON) {
+		t.Fatalf("Load() existed=%v, err=%v; want existed and ErrInvalidJSON", existed, err)
+	}
+	if !strings.Contains(err.Error(), "file size exceeds") {
+		t.Fatalf("Load() error = %q, want the size limit named as the reason", err)
+	}
+}
+
+func TestLoadAcceptsFilesAtAndBelowSizeLimit(t *testing.T) {
+	valid := []byte(`{"version":1,"devices":{}}`)
+	tests := []struct {
+		name string
+		size int
+	}{
+		{name: "below limit", size: len(valid)},
+		{name: "at limit", size: MaxLoadBytes},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			data := make([]byte, test.size)
+			copy(data, valid)
+			for i := len(valid); i < len(data); i++ {
+				data[i] = ' '
+			}
+			path := filepath.Join(t.TempDir(), "devices.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			store, existed, err := Load(path)
+			if err != nil || !existed {
+				t.Fatalf("Load() existed=%v, err=%v; want valid history accepted", existed, err)
+			}
+			if store.Version != 1 || len(store.Devices) != 0 {
+				t.Fatalf("Load() = %#v, want version 1 with an empty device map", store)
+			}
+		})
+	}
+}
+
 func TestLoadRejectsTopLevelNull(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "devices.json")
 	if err := os.WriteFile(path, []byte(" \n\tnull\n"), 0600); err != nil {
