@@ -2,6 +2,7 @@ package baseline
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -808,5 +809,39 @@ func TestLoadKeepsDevicesAtExactlyTheCap(t *testing.T) {
 	}
 	if len(loaded.Devices) != MaxDevices {
 		t.Fatalf("Load() kept %d devices, want all %d at exactly the cap", len(loaded.Devices), MaxDevices)
+	}
+}
+
+func TestMaxGeneratedHistoryFitsLoadLimitAndRoundTrips(t *testing.T) {
+	at := time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)
+	name := strings.Repeat("<", 64)
+	store := Store{Version: 1, Devices: make(map[string]Seen, MaxDevices), LastCheck: at}
+	for i := 0; i < MaxDevices; i++ {
+		n := i + 1
+		key := fmt.Sprintf("00:00:00:%02x:%02x:%02x", (n>>16)&0xff, (n>>8)&0xff, n&0xff)
+		store.Devices[key] = Seen{FirstSeen: at, LastSeen: at, LastIP: "192.168.255.255", Name: name}
+	}
+
+	path := filepath.Join(t.TempDir(), "devices.json")
+	if err := Save(path, store); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() > MaxLoadBytes {
+		t.Fatalf("Save() wrote %d bytes for the maximum generated history, over the %d byte load limit", info.Size(), MaxLoadBytes)
+	}
+
+	loaded, existed, err := Load(path)
+	if err != nil || !existed {
+		t.Fatalf("Load() existed=%v, err=%v; want the maximum generated history accepted", existed, err)
+	}
+	if len(loaded.Devices) != MaxDevices {
+		t.Fatalf("Load() kept %d devices, want all %d", len(loaded.Devices), MaxDevices)
+	}
+	if !reflect.DeepEqual(loaded, store) {
+		t.Fatalf("Load() after Save() did not preserve the maximum generated history")
 	}
 }
