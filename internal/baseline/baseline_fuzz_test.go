@@ -1,6 +1,7 @@
 package baseline
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -36,8 +37,30 @@ func FuzzLoad(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(store, roundTrip) {
-			t.Fatalf("Load/Save round trip = %#v, want %#v", roundTrip, store)
+		saved, err := os.ReadFile(roundTripPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(saved) > MaxLoadBytes {
+			t.Fatalf("Save() wrote %d bytes, over the %d byte load limit", len(saved), MaxLoadBytes)
+		}
+		untrimmed, err := json.MarshalIndent(store, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(untrimmed) <= MaxLoadBytes {
+			if !reflect.DeepEqual(store, roundTrip) {
+				t.Fatalf("Load/Save round trip = %#v, want %#v", roundTrip, store)
+			}
+			return
+		}
+		if roundTrip.Version != store.Version || !reflect.DeepEqual(roundTrip.LastCheck, store.LastCheck) || len(roundTrip.Devices) > len(store.Devices) {
+			t.Fatalf("size-capped Load/Save round trip = %#v, want a subset of %#v", roundTrip, store)
+		}
+		for key, entry := range roundTrip.Devices {
+			if !reflect.DeepEqual(store.Devices[key], entry) {
+				t.Fatalf("size-capped Load/Save round trip changed device %q to %#v, want %#v", key, entry, store.Devices[key])
+			}
 		}
 	})
 }

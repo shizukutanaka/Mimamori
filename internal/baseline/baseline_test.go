@@ -1,6 +1,7 @@
 package baseline
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -769,8 +770,12 @@ func TestLoadCapsDeviceCountKeepingMostRecent(t *testing.T) {
 		at := base.Add(time.Duration(i) * time.Minute)
 		store.Devices[deviceKey(i)] = Seen{FirstSeen: at, LastSeen: at, LastIP: "192.168.1.1"}
 	}
+	data, err := json.Marshal(store)
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(t.TempDir(), "devices.json")
-	if err := Save(path, store); err != nil {
+	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	loaded, existed, err := Load(path)
@@ -789,6 +794,156 @@ func TestLoadCapsDeviceCountKeepingMostRecent(t *testing.T) {
 		if _, ok := loaded.Devices[deviceKey(i)]; !ok {
 			t.Fatalf("Load() dropped recent device %d, want the most recent %d kept", i, MaxDevices)
 		}
+	}
+}
+
+func TestSaveCapsDeviceCountBeforeWriting(t *testing.T) {
+	base := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	store := emptyStore()
+	total := MaxDevices + 100
+	for i := 0; i < total; i++ {
+		at := base.Add(time.Duration(i) * time.Minute)
+		store.Devices[deviceKey(i)] = Seen{FirstSeen: at, LastSeen: at, LastIP: "192.168.1.1"}
+	}
+	path := filepath.Join(t.TempDir(), "devices.json")
+	if err := Save(path, store); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.Devices) != total {
+		t.Fatalf("Save() mutated the input store to %d devices, want %d", len(store.Devices), total)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written Store
+	if err := json.Unmarshal(data, &written); err != nil {
+		t.Fatal(err)
+	}
+	if len(written.Devices) != MaxDevices {
+		t.Fatalf("Save() wrote %d devices, want the cap of %d before Load", len(written.Devices), MaxDevices)
+	}
+	for i := 0; i < 100; i++ {
+		if _, ok := written.Devices[deviceKey(i)]; ok {
+			t.Fatalf("Save() wrote oldest device %d, want the oldest excess dropped", i)
+		}
+	}
+	for i := 100; i < total; i++ {
+		if _, ok := written.Devices[deviceKey(i)]; !ok {
+			t.Fatalf("Save() dropped recent device %d, want the most recent %d kept", i, MaxDevices)
+		}
+	}
+
+	loaded, existed, err := Load(path)
+	if err != nil || !existed {
+		t.Fatalf("Load() existed=%v, err=%v; want the capped saved history accepted", existed, err)
+	}
+	if !reflect.DeepEqual(loaded, written) {
+		t.Fatalf("Load() after Save() did not preserve the capped written history")
+	}
+}
+
+func TestCapDevicesToSizeMatchesBruteForce(t *testing.T) {
+	base := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	store := emptyStore()
+	for i := 0; i < 8; i++ {
+		key := fmt.Sprintf("key%d%s", i, strings.Repeat("k", (i*i*13)%31))
+		at := base.Add(time.Duration(i) * time.Minute)
+		store.Devices[key] = Seen{
+			FirstSeen: at,
+			LastSeen:  at,
+			LastIP:    "192.168.1.1",
+			Name:      strings.Repeat("n", (i*17)%23),
+		}
+	}
+	full, err := json.MarshalIndent(store, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := store
+	empty.Devices = map[string]Seen{}
+	emptyData, err := json.MarshalIndent(empty, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := deviceKeysByRecency(store.Devices)
+	for maxBytes := len(emptyData); maxBytes < len(full); maxBytes++ {
+		got, err := capDevicesToSize(store, len(full), maxBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		best := 0
+		for count := 0; count <= len(keys); count++ {
+			candidate := store
+			candidate.Devices = keepDevices(store.Devices, keys[:count])
+			data, err := json.MarshalIndent(candidate, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(data) <= maxBytes {
+				best = count
+			}
+		}
+		want := keepDevices(store.Devices, keys[:best])
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("capDevicesToSize(maxBytes=%d) kept %d devices, want %d", maxBytes, len(got), len(want))
+		}
+	}
+}
+
+func TestSaveRewritesAcceptedLongKeyHistoryWithinLoadLimit(t *testing.T) {
+	at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	store := emptyStore()
+	const keyLength = 1550
+	keyFor := func(i int) string {
+		suffix := strconv.Itoa(i)
+		return strings.Repeat("a", keyLength-len(suffix)) + suffix
+	}
+	for i := 0; i < MaxDevices; i++ {
+		store.Devices[keyFor(i)] = Seen{FirstSeen: at, LastSeen: at.Add(time.Duration(i) * time.Second), LastIP: "192.168.1.1"}
+	}
+	compact, err := json.Marshal(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(compact) > MaxLoadBytes {
+		t.Fatalf("compact input is %d bytes, over the %d byte limit; adjust keyLength", len(compact), MaxLoadBytes)
+	}
+
+	path := filepath.Join(t.TempDir(), "devices.json")
+	if err := os.WriteFile(path, compact, 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, existed, err := Load(path)
+	if err != nil || !existed {
+		t.Fatalf("Load() existed=%v, err=%v; want the compact long-key history accepted", existed, err)
+	}
+	if len(loaded.Devices) != MaxDevices {
+		t.Fatalf("Load() kept %d devices, want %d", len(loaded.Devices), MaxDevices)
+	}
+	if err := Save(path, loaded); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() > MaxLoadBytes {
+		t.Fatalf("Save() rewrote the accepted history as %d bytes, over the %d byte load limit", info.Size(), MaxLoadBytes)
+	}
+	rewritten, existed, err := Load(path)
+	if err != nil || !existed {
+		t.Fatalf("Load() after Save() existed=%v, err=%v; want the rewritten history accepted", existed, err)
+	}
+	if len(rewritten.Devices) == 0 || len(rewritten.Devices) == MaxDevices {
+		t.Fatalf("Save() kept %d devices, want a partial most-recent subset below %d", len(rewritten.Devices), MaxDevices)
+	}
+	if _, ok := rewritten.Devices[keyFor(0)]; ok {
+		t.Fatal("Save() kept the oldest device when the accepted history did not fit the load size limit")
+	}
+	if _, ok := rewritten.Devices[keyFor(MaxDevices-1)]; !ok {
+		t.Fatal("Save() dropped the most recently seen device when reducing the history to the load size limit")
 	}
 }
 
