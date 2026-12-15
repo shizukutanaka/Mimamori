@@ -56,10 +56,7 @@ const MaxLoadBytes = 16 * 1024 * 1024
 // age-based view of which history matters.
 const MaxDevices = 10000
 
-func capDevices(devices map[string]Seen) map[string]Seen {
-	if len(devices) <= MaxDevices {
-		return devices
-	}
+func deviceKeysByRecency(devices map[string]Seen) []string {
 	keys := make([]string, 0, len(devices))
 	for key := range devices {
 		keys = append(keys, key)
@@ -74,11 +71,89 @@ func capDevices(devices map[string]Seen) map[string]Seen {
 		}
 		return keys[i] < keys[j]
 	})
-	kept := make(map[string]Seen, MaxDevices)
-	for _, key := range keys[:MaxDevices] {
+	return keys
+}
+
+func keepDevices(devices map[string]Seen, keys []string) map[string]Seen {
+	kept := make(map[string]Seen, len(keys))
+	for _, key := range keys {
 		kept[key] = devices[key]
 	}
 	return kept
+}
+
+func capDevices(devices map[string]Seen) map[string]Seen {
+	if len(devices) <= MaxDevices {
+		return devices
+	}
+	return keepDevices(devices, deviceKeysByRecency(devices)[:MaxDevices])
+}
+
+func capDevicesToSize(store Store, oversizedBytes, maxBytes int) (map[string]Seen, error) {
+	keys := deviceKeysByRecency(store.Devices)
+	fitsCache := make(map[int]bool)
+	fits := func(count int) (bool, error) {
+		if count == 0 {
+			return true, nil
+		}
+		if count == len(keys) {
+			return false, nil
+		}
+		if fits, ok := fitsCache[count]; ok {
+			return fits, nil
+		}
+		candidate := store
+		candidate.Devices = keepDevices(store.Devices, keys[:count])
+		data, err := json.MarshalIndent(candidate, "", "  ")
+		if err != nil {
+			return false, err
+		}
+		withinLimit := len(data) <= maxBytes
+		fitsCache[count] = withinLimit
+		return withinLimit, nil
+	}
+
+	estimated := int(int64(len(keys)) * int64(maxBytes) / int64(oversizedBytes))
+	estimatedFits, err := fits(estimated)
+	if err != nil {
+		return nil, err
+	}
+	low, high := 0, len(keys)
+	if estimatedFits {
+		next := estimated + 1
+		nextFits, err := fits(next)
+		if err != nil {
+			return nil, err
+		}
+		if !nextFits {
+			return keepDevices(store.Devices, keys[:estimated]), nil
+		}
+		low = next
+	} else {
+		previous := estimated - 1
+		previousFits, err := fits(previous)
+		if err != nil {
+			return nil, err
+		}
+		if previousFits {
+			return keepDevices(store.Devices, keys[:previous]), nil
+		}
+		high = previous
+	}
+
+	for high-low > 1 {
+		middle := low + (high-low)/2
+		middleFits, err := fits(middle)
+		if err != nil {
+			return nil, err
+		}
+		if middleFits {
+			low = middle
+		} else {
+			high = middle
+		}
+	}
+	return keepDevices(store.Devices, keys[:low]), nil
 }
 
 // sanitizeStoredName brings a name read from disk up to the contract the
@@ -239,9 +314,22 @@ func Save(path string, store Store) error {
 	for _, created := range createdDirectories {
 		syncDirFunc(filepath.Dir(created))
 	}
+	if len(store.Devices) > MaxDevices {
+		store.Devices = capDevices(store.Devices)
+	}
 	data, err := json.MarshalIndent(store, "", "  ")
 	if err != nil {
 		return err
+	}
+	if len(data) > MaxLoadBytes {
+		store.Devices, err = capDevicesToSize(store, len(data), MaxLoadBytes)
+		if err != nil {
+			return err
+		}
+		data, err = json.MarshalIndent(store, "", "  ")
+		if err != nil {
+			return err
+		}
 	}
 	file, err := os.CreateTemp(directory, ".devices-*.tmp")
 	if err != nil {
