@@ -444,26 +444,111 @@ func TestLoadMergesDuplicateNormalizedDeviceKeys(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsEmptyNormalizedDeviceKey(t *testing.T) {
+func TestLoadDropsInvalidDeviceKeys(t *testing.T) {
 	tests := []struct {
 		name string
 		key  string
 	}{
 		{name: "empty", key: ""},
 		{name: "whitespace only", key: "   "},
+		{name: "not a mac", key: "not-a-mac"},
+		{name: "invalid hex", key: "zz:zz:zz:zz:zz:zz"},
+		{name: "too few octets", key: "aa:bb:cc:dd:ee"},
+		{name: "too many octets", key: "aa:bb:cc:dd:ee:ff:00"},
+		{name: "mixed separators", key: "aa:bb-cc:dd:ee:ff"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "devices.json")
-			history := `{"version":1,"devices":{"` + test.key + `":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"192.168.1.2"}}}`
+			history := `{"version":1,"devices":{"` + test.key + `":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"192.168.1.2"},"aa:bb:cc:dd:ee:ff":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"192.168.1.3"}}}`
 			if err := os.WriteFile(path, []byte(history), 0600); err != nil {
 				t.Fatal(err)
 			}
-			_, existed, err := Load(path)
-			if !existed || !errors.Is(err, ErrInvalidJSON) {
-				t.Fatalf("Load() existed=%v, err=%v; want existed and ErrInvalidJSON", existed, err)
+			store, existed, err := Load(path)
+			if err != nil || !existed {
+				t.Fatalf("Load() existed=%v, err=%v; want the file accepted despite the bad key", existed, err)
+			}
+			if len(store.Devices) != 1 {
+				t.Fatalf("Load() devices = %#v, want only the valid device kept", store.Devices)
+			}
+			if _, ok := store.Devices["aa:bb:cc:dd:ee:ff"]; !ok {
+				t.Fatalf("Load() devices = %#v, want the valid device kept", store.Devices)
 			}
 		})
+	}
+}
+
+func TestLoadDropsNonUnicastDeviceKeys(t *testing.T) {
+	tests := []struct {
+		name string
+		key  string
+	}{
+		{name: "broadcast", key: "ff:ff:ff:ff:ff:ff"},
+		{name: "multicast", key: "01:00:5e:00:00:01"},
+		{name: "all zero", key: "00:00:00:00:00:00"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "devices.json")
+			history := `{"version":1,"devices":{"` + test.key + `":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"192.168.1.2"},"aa:bb:cc:dd:ee:ff":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"192.168.1.3"}}}`
+			if err := os.WriteFile(path, []byte(history), 0600); err != nil {
+				t.Fatal(err)
+			}
+			store, existed, err := Load(path)
+			if err != nil || !existed {
+				t.Fatalf("Load() existed=%v, err=%v; want the file accepted despite the non-unicast key", existed, err)
+			}
+			if len(store.Devices) != 1 {
+				t.Fatalf("Load() devices = %#v, want only the valid unicast device kept", store.Devices)
+			}
+			if _, ok := store.Devices["aa:bb:cc:dd:ee:ff"]; !ok {
+				t.Fatalf("Load() devices = %#v, want the valid unicast device kept", store.Devices)
+			}
+		})
+	}
+}
+
+func TestLoadNormalizesMACNotationVariantsIntoOneDevice(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	history := `{"version":1,"devices":{"aa-bb-cc-dd-ee-ff":{"first_seen":"2025-01-01T00:00:00Z","last_seen":"2025-01-02T00:00:00Z","last_ip":"192.168.1.2","name":"Hyphen"},"aabb.ccdd.eeff":{"first_seen":"2025-01-01T01:00:00Z","last_seen":"2025-01-03T00:00:00Z","last_ip":"192.168.1.3","name":"Dot"},"AA:BB:CC:DD:EE:FF":{"first_seen":"2025-01-01T02:00:00Z","last_seen":"2025-01-04T00:00:00Z","last_ip":"192.168.1.4","name":"Upper"},"aa:bb:cc:dd:ee:ff":{"first_seen":"2025-01-01T03:00:00Z","last_seen":"2025-01-05T00:00:00Z","last_ip":"192.168.1.5","name":"Canonical"}}}`
+	if err := os.WriteFile(path, []byte(history), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, existed, err := Load(path)
+	if err != nil || !existed {
+		t.Fatalf("Load() existed=%v, err=%v", existed, err)
+	}
+	if len(loaded.Devices) != 1 {
+		t.Fatalf("Load() left %d devices, want the notation variants merged into 1", len(loaded.Devices))
+	}
+	got, ok := loaded.Devices["aa:bb:cc:dd:ee:ff"]
+	if !ok {
+		t.Fatalf("merged device missing canonical key: %#v", loaded.Devices)
+	}
+	wantFirst := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	wantLast := time.Date(2025, 1, 5, 0, 0, 0, 0, time.UTC)
+	if !got.FirstSeen.Equal(wantFirst) || !got.LastSeen.Equal(wantLast) || got.LastIP != "192.168.1.5" || got.Name != "Canonical" {
+		t.Fatalf("merged device = %#v, want earliest FirstSeen and latest canonical entry", got)
+	}
+}
+
+func TestLoadPreservesCanonicalDeviceKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	history := `{"version":1,"devices":{"aa:bb:cc:dd:ee:ff":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"192.168.1.2","name":"Camera"},"02:00:00:00:00:01":{"first_seen":"2025-02-03T04:05:06Z","last_seen":"2025-02-03T05:06:07Z","last_ip":"192.168.1.3","name":"Laptop"}}}`
+	if err := os.WriteFile(path, []byte(history), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, existed, err := Load(path)
+	if err != nil || !existed {
+		t.Fatalf("Load() existed=%v, err=%v", existed, err)
+	}
+	if len(store.Devices) != 2 {
+		t.Fatalf("Load() devices = %#v, want both canonical devices kept", store.Devices)
+	}
+	for _, key := range []string{"aa:bb:cc:dd:ee:ff", "02:00:00:00:00:01"} {
+		if _, ok := store.Devices[key]; !ok {
+			t.Fatalf("Load() devices = %#v, want canonical key %q kept", store.Devices, key)
+		}
 	}
 }
 
@@ -599,7 +684,7 @@ func TestLoadClearsMalformedLastIP(t *testing.T) {
 
 func TestLoadClearsMalformedLastIPWithoutTouchingOtherDevices(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "devices.json")
-	history := `{"version":1,"devices":{"aa:bb:cc:dd:ee:ff":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"not-an-ip"},"11:22:33:44:55:66":{"first_seen":"2025-02-03T04:05:06Z","last_seen":"2025-02-03T05:06:07Z","last_ip":"192.168.1.3"}}}`
+	history := `{"version":1,"devices":{"aa:bb:cc:dd:ee:ff":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"not-an-ip"},"12:22:33:44:55:66":{"first_seen":"2025-02-03T04:05:06Z","last_seen":"2025-02-03T05:06:07Z","last_ip":"192.168.1.3"}}}`
 	if err := os.WriteFile(path, []byte(history), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -613,7 +698,7 @@ func TestLoadClearsMalformedLastIPWithoutTouchingOtherDevices(t *testing.T) {
 	if got := store.Devices["aa:bb:cc:dd:ee:ff"].LastIP; got != "" {
 		t.Fatalf("Load() malformed LastIP = %q, want cleared", got)
 	}
-	if got := store.Devices["11:22:33:44:55:66"].LastIP; got != "192.168.1.3" {
+	if got := store.Devices["12:22:33:44:55:66"].LastIP; got != "192.168.1.3" {
 		t.Fatalf("Load() valid LastIP = %q, want preserved", got)
 	}
 	// The cleared value must not come back on the next save.
@@ -679,7 +764,7 @@ func TestLoadSanitizesStoredName(t *testing.T) {
 
 func TestLoadSanitizesStoredNameWithoutTouchingOtherDevices(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "devices.json")
-	history := `{"version":1,"devices":{"aa:bb:cc:dd:ee:ff":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"192.168.1.2","name":"Camera\u001b[31m\nForged"},"11:22:33:44:55:66":{"first_seen":"2025-02-03T04:05:06Z","last_seen":"2025-02-03T05:06:07Z","last_ip":"192.168.1.3","name":"Laptop"}}}`
+	history := `{"version":1,"devices":{"aa:bb:cc:dd:ee:ff":{"first_seen":"2025-01-02T03:04:05Z","last_seen":"2025-01-02T04:05:06Z","last_ip":"192.168.1.2","name":"Camera\u001b[31m\nForged"},"12:22:33:44:55:66":{"first_seen":"2025-02-03T04:05:06Z","last_seen":"2025-02-03T05:06:07Z","last_ip":"192.168.1.3","name":"Laptop"}}}`
 	if err := os.WriteFile(path, []byte(history), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -693,7 +778,7 @@ func TestLoadSanitizesStoredNameWithoutTouchingOtherDevices(t *testing.T) {
 	if got := store.Devices["aa:bb:cc:dd:ee:ff"].Name; got != "Camera[31mForged" {
 		t.Fatalf("Load() hostile Name = %q, want sanitized %q", got, "Camera[31mForged")
 	}
-	if got := store.Devices["11:22:33:44:55:66"].Name; got != "Laptop" {
+	if got := store.Devices["12:22:33:44:55:66"].Name; got != "Laptop" {
 		t.Fatalf("Load() valid Name = %q, want preserved", got)
 	}
 	// The sanitized value is what the next save writes back; the raw
@@ -756,8 +841,7 @@ func TestLoadAcceptsSupportedAndLegacyVersions(t *testing.T) {
 }
 
 func deviceKey(i int) string {
-	return "aa:bb:cc:" + strings.ToLower(strconv.FormatInt(int64(i>>16), 16)) + ":" +
-		strconv.FormatInt(int64((i>>8)&0xff), 16) + ":" + strconv.FormatInt(int64(i&0xff), 16)
+	return fmt.Sprintf("aa:bb:cc:%02x:%02x:%02x", (i>>16)&0xff, (i>>8)&0xff, i&0xff)
 }
 
 func TestLoadCapsDeviceCountKeepingMostRecent(t *testing.T) {
@@ -892,23 +976,20 @@ func TestCapDevicesToSizeMatchesBruteForce(t *testing.T) {
 	}
 }
 
-func TestSaveRewritesAcceptedLongKeyHistoryWithinLoadLimit(t *testing.T) {
+func TestSaveRewritesAcceptedLargeHistoryWithinLoadLimit(t *testing.T) {
 	at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	store := emptyStore()
-	const keyLength = 1550
-	keyFor := func(i int) string {
-		suffix := strconv.Itoa(i)
-		return strings.Repeat("a", keyLength-len(suffix)) + suffix
-	}
+	const zoneLength = 1550
+	lastIP := "fe80::1%" + strings.Repeat("z", zoneLength)
 	for i := 0; i < MaxDevices; i++ {
-		store.Devices[keyFor(i)] = Seen{FirstSeen: at, LastSeen: at.Add(time.Duration(i) * time.Second), LastIP: "192.168.1.1"}
+		store.Devices[deviceKey(i)] = Seen{FirstSeen: at, LastSeen: at.Add(time.Duration(i) * time.Second), LastIP: lastIP}
 	}
 	compact, err := json.Marshal(store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(compact) > MaxLoadBytes {
-		t.Fatalf("compact input is %d bytes, over the %d byte limit; adjust keyLength", len(compact), MaxLoadBytes)
+		t.Fatalf("compact input is %d bytes, over the %d byte limit; adjust zoneLength", len(compact), MaxLoadBytes)
 	}
 
 	path := filepath.Join(t.TempDir(), "devices.json")
@@ -917,7 +998,7 @@ func TestSaveRewritesAcceptedLongKeyHistoryWithinLoadLimit(t *testing.T) {
 	}
 	loaded, existed, err := Load(path)
 	if err != nil || !existed {
-		t.Fatalf("Load() existed=%v, err=%v; want the compact long-key history accepted", existed, err)
+		t.Fatalf("Load() existed=%v, err=%v; want the compact large history accepted", existed, err)
 	}
 	if len(loaded.Devices) != MaxDevices {
 		t.Fatalf("Load() kept %d devices, want %d", len(loaded.Devices), MaxDevices)
@@ -939,10 +1020,10 @@ func TestSaveRewritesAcceptedLongKeyHistoryWithinLoadLimit(t *testing.T) {
 	if len(rewritten.Devices) == 0 || len(rewritten.Devices) == MaxDevices {
 		t.Fatalf("Save() kept %d devices, want a partial most-recent subset below %d", len(rewritten.Devices), MaxDevices)
 	}
-	if _, ok := rewritten.Devices[keyFor(0)]; ok {
+	if _, ok := rewritten.Devices[deviceKey(0)]; ok {
 		t.Fatal("Save() kept the oldest device when the accepted history did not fit the load size limit")
 	}
-	if _, ok := rewritten.Devices[keyFor(MaxDevices-1)]; !ok {
+	if _, ok := rewritten.Devices[deviceKey(MaxDevices-1)]; !ok {
 		t.Fatal("Save() dropped the most recently seen device when reducing the history to the load size limit")
 	}
 }

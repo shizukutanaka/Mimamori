@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -183,6 +184,27 @@ func sanitizeStoredName(name string) string {
 	return joined
 }
 
+func normalizeStoredMAC(key string) (string, bool) {
+	hardware, err := net.ParseMAC(strings.TrimSpace(key))
+	if err != nil || len(hardware) != 6 {
+		return "", false
+	}
+	allZero := true
+	allBroadcast := true
+	for _, value := range hardware {
+		if value != 0 {
+			allZero = false
+		}
+		if value != 0xff {
+			allBroadcast = false
+		}
+	}
+	if hardware[0]&1 != 0 || allZero || allBroadcast {
+		return "", false
+	}
+	return hardware.String(), true
+}
+
 func Load(path string) (Store, bool, error) {
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -219,9 +241,9 @@ func Load(path string) (Store, bool, error) {
 		}
 		sort.Strings(keys)
 		for _, originalKey := range keys {
-			key := strings.ToLower(strings.TrimSpace(originalKey))
-			if key == "" {
-				return Store{}, true, fmt.Errorf("%w: empty device key", ErrInvalidJSON)
+			key, valid := normalizeStoredMAC(originalKey)
+			if !valid {
+				continue
 			}
 			entry := store.Devices[originalKey]
 			if entry.FirstSeen.IsZero() || entry.LastSeen.IsZero() {
