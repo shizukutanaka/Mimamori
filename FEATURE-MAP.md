@@ -335,3 +335,11 @@ OS ごとの具体パスは `os.UserConfigDir` に従います。Windows は `%A
 - 初回と 2 回目で挙動が違う場合: `baseline.Load` の `existed`、`firstRun`、`Store.Observe` の `isNew`、`newDeviceFindingID` を確認します。
 - 履歴が残らない場合: `loadState`、`shouldSaveHistory`、`baseline.Save`、`baseline.Quarantine`、stderr の `warning:` を確認します。
 - 定期実行で終わらない場合: Windows の `console.ShouldPause` と `--json` の有無を確認します。
+
+## 確かめ方
+
+### テスト/検証コマンド
+```bash
+go test ./...    # 全テスト（go.mod の Go バージョン以上が必要）
+```
+- `internal/mdns` と `internal/netbios` のテストは UDP の名前解決に依存する。ネットワークが制限された環境（サンドボックス等）ではこの2パッケージが失敗しうる（2026-12-21 に制限環境で実測）。それ以外の失敗は実欠陥として扱う。
